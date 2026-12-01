@@ -1,0 +1,237 @@
+---
+title: "Reproduce the scRNA-seq of individual 4 using SCTransform"
+subtitle: "Profiling human breast epithelial cells using single
+cell RNA sequencing identifies cell diversity. (Nguyen et al. 2018)"
+output:
+  html_document:
+    df_print: paged
+    toc: yes
+    toc_depth: 2
+date: "2026-03-23"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This code is based on the methods described in:
+
+**Nguyen et al. 2018, [Profiling human breast epithelial cells using single
+cell RNA sequencing identifies cell diversity](https://www.nature.com/articles/s41467-018-04334-1)** 
+
+The analysis uses the raw data from GEO (GSE113196) and follows the pipeline for filtering, normalization and clustering described in the paper. 
+
+## 1. Setup and Libraries
+```{r}
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(ggtext)
+library(pheatmap)
+
+setwd('/Users/npadilla/Desktop/scRNAseq_2026/Code/1_Reproduce_scRNA-seq')
+```
+
+## 2. Load Dataset
+```{r}
+I4_counts <- read.delim('../../Data/scRNA Data/GSE113196_RAW/GSM3099846_Ind4_Expression_Matrix.txt.gz', header = TRUE, row.names = 1)
+
+# See dimensions of the dataset
+dim(I4_counts) 
+str(I4_counts[, 1:10])
+head(rownames(I4_counts))
+any(duplicated(rownames(I4_counts)))
+```
+
+## 3. Create Seurat Object
+```{r}
+I4 <- CreateSeuratObject(counts = I4_counts)
+I4
+```
+
+## 4. Quality Control
+
+Quality control filtering was applied to retain cells with more than 500 and fewer than 6000 detected genes, and less than 10% mitochondrial gene expression. as described for individual Ind4 in the study.
+
+```{r}
+# Add mitochondrial percentage
+I4[["percent.mt"]] <- PercentageFeatureSet(I4, pattern = "^MT-")
+
+# Visualize QC metrics for global distribution 
+VlnPlot(I4, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+
+# Visualize QC metrics to detect potential outliers
+plot1 <- FeatureScatter(I4, feature1 = "nCount_RNA", feature2 = "percent.mt")
+plot2 <- FeatureScatter(I4, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+plot1 + plot2
+```
+
+```{r}
+# Subset cells based on QC thresholds
+I4 <- subset(I4, subset = nFeature_RNA > 500 & nFeature_RNA < 6000 & percent.mt < 10)
+
+dim(I4)
+```
+
+Cells were filtered resulting in 4022 cells retained out of 4116 (97.71%).
+
+## 5. Normalization
+
+```{r}
+I4 <- SCTransform(I4)
+```
+
+#### 5.1. Identification of Highly Variable Genes
+```{r}
+I4 <- FindVariableFeatures(I4, selection.method = "vst", nfeatures = 2000)
+
+# Identify the 10 most highly variable genes
+top10 <- head(VariableFeatures(I4), 10)
+top10
+```
+
+#### 5.1.1. Plot the Variable Features found
+```{r}
+# plot variable features with and without labels
+plot1 <- VariableFeaturePlot(I4)
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+plot1 + plot2
+
+ggsave("Results/VariableFeatures_SCT_plot.png", plot = plot2, width = 6, height = 5, dpi = 300)
+```
+
+## 6. Perform Dimentional reduction (PCA)
+
+```{r}
+I4 <- RunPCA(I4, features = VariableFeatures(I4))
+
+# Examine and visualize PCA results
+print(I4[["pca"]], dims = 1:10, nfeatures = 5)
+```
+
+#### 6.1. PCA Visualization
+```{r}
+VizDimLoadings(I4, dims = 1:2, reduction = "pca")
+ggsave("Results/VizDimLoad_SCT_plot.png", plot = VizDimLoadings(I4, dims = 1:2, reduction = "pca"), width = 8, height = 5, dpi = 300)
+
+DimPlot(I4, reduction = "pca")
+ggsave("Results/PCA_SCT_plot.png", plot = DimPlot(I4, reduction = "pca"), width = 6, height = 5, dpi = 300)
+
+DimHeatmap(I4, reduction = "pca", dims = 1, cells = 500, balanced = TRUE)
+DimHeatmap(I4, reduction = "pca", dims = 1:15, cells = 500, balanced = TRUE)
+```
+
+## 7. Determine the Dimensionality of the Dataset 
+### 7.1. Elbow Plot 
+This is the most common method to determine the dimensionality of the dataset.
+
+```{r}
+ElbowPlot(I4, reduction = "pca")
+```
+
+Based on the variance explained, a suitable number of principal components is approximately the first 10 PCs, where the explained variance shows a clear elbow and begins to stabilize.
+
+## 8. Cluster the cells
+After reading the paper, they used the 10 first principal components as the results we obtained. 
+```{r}
+I4 <- FindNeighbors(I4, dims = 1:10)
+I4 <- FindClusters(I4)
+
+# Look at cluster IDs of the first 5 cells
+head(Idents(I4), 5)
+```
+
+## 9. Run Non-Linear Dimensional Reduction (tSNE)
+```{r}
+I4 <- RunTSNE(I4, dims = 1:10)
+
+DimPlot(I4, reduction = "tsne", label = TRUE)
+
+ggsave("Results/tSNE_SCT_plot.png", plot = DimPlot(I4, reduction = "tsne", label = TRUE), width = 7, height = 5, dpi = 300)
+```
+
+## 10. Finding Differentially Expressed Features (cluster biomarkers)
+```{r}
+# Find all marker genes
+I4.markers <- FindAllMarkers(I4, min.pct = 0.25, thresh.use = 0.25)
+
+# Show top 3 marker genes per each cluster
+top10M <- I4.markers %>% group_by(cluster) %>% top_n(n = 10, wt = avg_log2FC)
+
+DotPlot(I4, features = top3$gene) + 
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r}
+check_clus <- subset(I4.markers, cluster == "2")
+check_clus <- check_clus[order(-check_clus$avg_log2FC), ]
+print(head(check_clus, 15)[, c("cluster", "gene", "avg_log2FC", "p_val_adj")])
+```
+
+## 11. Save file with Paper Clusters and Metadata
+```{r}
+scaled_data <- GetAssayData(I4, layer = "scale.data")
+write.csv(scaled_data, "scaled_SCT.csv", row.names = TRUE)
+
+# write cells
+write.csv(as.data.frame(I4@meta.data), 'individual4_cells_SCT.csv')
+
+write.table(I4@meta.data, 'metadata_SCT.csv')
+```
+
+## 12. Identification of Cell Type
+```{r}
+cluster_to_celltype <- c(
+  "0"  = "L1",      # Luminal 1 (ELF5, CLDN8 y CCL28)
+  "1"  = "L1",      # Luminal 1 (LTF, AQP5 y S100A7)
+  "2"  = "Basal",   # Basal Reactive    
+  "3"  = "Basal",   # Basal (KRT5, MYLK y COL17A1)  
+  "4"  = "L2",      # Luminal 2 (AR, TBX3 y AGR2)
+  "5"  = "L1",      # Luminal 1 (LTF, AQP5 y S100A7)
+  "6"  = "Basal",   # Basal (KRT14, CAV1 y ADAMTS1) 
+  "7"  = "L1",      # L1-Stressed   
+  "8"  = "Basal",   # Basal (ACTA2, CNN1 y TAGLN)    
+  "9"  = "L2",      # Luminal 2
+  "10" = "Stromal", # Stromal
+  "11" = "Stromal"  # Stromal
+)
+
+# Map clusters to cell types
+celltype_vector <- cluster_to_celltype[as.character(I4$seurat_clusters)]
+
+# Give names to the vector, so Seurat knows which cell gets which label
+names(celltype_vector) <- colnames(I4)
+
+# Assign to Seurat metadata
+I4$celltype <- celltype_vector
+
+# Plot
+DimPlot(I4, reduction = "tsne", group.by = "celltype", label = TRUE)
+```
+
+### 12.1. Comparison of Genes and tSNE with the Paper Plots
+```{r}
+samepaper2 <- FeaturePlot(I4, features = c("KRT18", "KRT14", "SLPI", "ANKRD30A"))
+samepaper1 <- DimPlot(I4, reduction = "tsne", group.by = "celltype", label = TRUE)
+FinalSamePaper <- samepaper1 | samepaper2
+ggsave("Results/CellTypeClusters_MarkerGenes_SCT.png", , width = 17, height = 9, dpi = 300)
+```
+
+The genes marked in the paper are present in the same clusters. 
+
+### 12.2. Save the Marker Table with a Cell Type Column 
+```{r}
+# Add the column cell_type
+I4.markers$cell_type <- cluster_to_celltype[as.character(I4.markers$cluster)]
+
+# Verify everything is correct 
+head(I4.markers)
+
+# Save the marker table we will use
+write.table(I4.markers, 
+            file = "Marker Genes Tables/markers_full_SCT.txt", 
+            sep = "\t", 
+            row.names = FALSE, 
+            quote = FALSE)
+```
