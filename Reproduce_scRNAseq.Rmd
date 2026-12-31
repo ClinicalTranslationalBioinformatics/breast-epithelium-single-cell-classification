@@ -1,0 +1,324 @@
+---
+title: "Reproduce the scRNA-seq of all individuals together using SCTransform"
+subtitle: "Profiling human breast epithelial cells using single
+cell RNA sequencing identifies cell diversity. (Nguyen et al. 2018)"
+output:
+  html_document:
+    df_print: paged
+    toc: yes
+    toc_depth: 2
+date: "2026-03-23"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This code is based on the methods described in:
+
+**Nguyen et al. 2018, [Profiling human breast epithelial cells using single
+cell RNA sequencing identifies cell diversity](https://www.nature.com/articles/s41467-018-04334-1)** 
+
+The analysis uses the raw data from GEO (GSE113196) and follows the pipeline for filtering, normalization and clustering described in the paper. 
+
+## 1. Setup and Libraries
+```{r}
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(ggtext)
+library(pheatmap)
+library(concaveman)
+
+setwd('/Users/npadilla/Desktop/scRNAseq_2026/Code')
+```
+
+## 2. Load Dataset
+```{r}
+I4_counts <- read.delim('~/Desktop/scRNAseq_2026/Data/scRNA Data/GSE113196_RAW/GSM3099846_Ind4_Expression_Matrix.txt.gz', header = TRUE, row.names = 1)
+I5_counts <- read.delim('~/Desktop/scRNAseq_2026/Data/scRNA Data/GSE113196_RAW/GSM3099847_Ind5_Expression_Matrix.txt.gz', header = TRUE, row.names = 1)
+I6_counts <- read.delim('~/Desktop/scRNAseq_2026/Data/scRNA Data/GSE113196_RAW/GSM3099848_Ind6_Expression_Matrix.txt.gz', header = TRUE, row.names = 1)
+I7_counts <- read.delim('~/Desktop/scRNAseq_2026/Data/scRNA Data/GSE113196_RAW/GSM3099849_Ind7_Expression_Matrix.txt.gz', header = TRUE, row.names = 1)
+```
+
+### 2.1. Create the Seurat Object
+```{r}
+I4 <- CreateSeuratObject(counts = I4_counts)
+I4
+I5 <- CreateSeuratObject(counts = I5_counts)
+I5
+I6 <- CreateSeuratObject(counts = I6_counts)
+I6
+I7 <- CreateSeuratObject(counts = I7_counts)
+I7
+```
+
+## 3. Preprocessing
+### 3.1. Add Mitochondrial Percentage
+```{r}
+I4[["percent.mt"]] <- PercentageFeatureSet(I4, pattern = "^MT-")
+I5[["percent.mt"]] <- PercentageFeatureSet(I5, pattern = "^MT-")
+I6[["percent.mt"]] <- PercentageFeatureSet(I6, pattern = "^MT-")
+I7[["percent.mt"]] <- PercentageFeatureSet(I7, pattern = "^MT-")
+```
+
+### 3.2. Subset Cells based on QC Thresholds
+```{r}
+I4 <- subset(I4, subset = nFeature_RNA > 500 & nFeature_RNA < 6000 & percent.mt < 10)
+dim(I4)
+
+I5 <- subset(I5, subset = nFeature_RNA > 500 & nFeature_RNA < 6000 & percent.mt < 10)
+dim(I5)
+
+I6 <- subset(I6, subset = nFeature_RNA > 500 & nFeature_RNA < 6000 & percent.mt < 10)
+dim(I6)
+
+I7 <- subset(I7, subset = nFeature_RNA > 500 & nFeature_RNA < 6000 & percent.mt < 10)
+dim(I7)
+```
+
+## 4. Normalization and Scaling 
+```{r}
+options(future.globals.maxSize = 2000 * 1024^2)
+
+ind <- list(I4, I5, I6, I7)
+
+ind <- lapply(ind, function(x) {
+    x <- SCTransform(x)
+    return(x)
+})
+```
+
+### 4.1. Check Assays
+```{r}
+ind[[1]]@assays$SCT
+ind[[2]]@assays$SCT
+ind[[3]]@assays$SCT
+ind[[4]]@assays$SCT
+```
+```{r}
+names(ind) <- c("I4", "I5", "I6", "I7")
+
+combined_obj <- merge(x = ind[[1]], y = ind[2:4])
+
+DefaultAssay(combined_obj) <- "SCT"
+
+combined_obj <- FindVariableFeatures(combined_obj, selection.method = "vst", nfeatures = 2000)
+combined_obj <- RunPCA(combined_obj, verbose = FALSE)
+ElbowPlot(combined_obj, ndims = 50)
+
+combined_obj <- RunUMAP(combined_obj, dims = 1:15)
+combined_obj <- FindNeighbors(combined_obj, dims = 1:15)
+combined_obj <- FindClusters(combined_obj)
+
+DimPlot(combined_obj, reduction = "umap", group.by = "orig.ident")
+```
+
+## 3. Integrate the Data (Remove Batch Effects)
+```{r}
+combined_obj$orig.ident <- as.factor(combined_obj$orig.ident)
+
+combined_obj <- RunHarmony(
+  object         = combined_obj,
+  group.by.vars  = "orig.ident",
+  reduction.use  = "pca",
+  reduction.save = "harmony",
+  dims.use       = 1:15,
+  theta          = 1.0,
+  max_iter       = 5,
+  project.dim    = FALSE,
+  verbose        = TRUE
+)
+
+# Verify
+dim(Embeddings(combined_obj, "harmony")) 
+```
+
+## 5. Cluster the Cells 
+```{r}
+combined_obj <- FindNeighbors(combined_obj, reduction = "harmony", dims = 1:15)
+combined_obj <- FindClusters(combined_obj, resolution = 0.5)
+
+# Look at cluster IDs of the first 5 cells
+head(Idents(combined_obj), 5)
+```
+
+## 6. Run Non-Linear Dimensional Reduction (tSNE)
+```{r}
+combined_obj <- RunUMAP(combined_obj, reduction = "harmony", dims = 1:15)
+
+DimPlot(combined_obj, reduction = "umap", group.by = "orig.ident")
+DimPlot(combined_obj, label = TRUE)
+```
+
+
+```{r}
+# Obtain Data
+plot_data <- FetchData(combined_obj, vars = c("umap_1", "umap_2", "orig.ident", "celltype"))
+colnames(plot_data) <- c("x", "y", "ind", "type")
+
+# Function
+safe_concave_hull <- function(df) {
+  if (nrow(df) < 3) return(NULL) 
+  res <- concaveman(as.matrix(df[, c("x", "y")]), concavity = 2)
+  data.frame(x = res[,1], y = res[,2], ind = df$ind[1])
+}
+
+# Apply function
+hulls <- do.call(rbind, lapply(split(plot_data, plot_data$ind), safe_concave_hull))
+
+# Plot
+ggplot(plot_data, aes(x = x, y = y)) +
+  geom_point(aes(color = ind), size = 0.2, alpha = 0.3) +
+  geom_polygon(data = hulls, aes(x = x, y = y, color = ind), 
+               fill = NA, linewidth = 0.6) +
+  facet_wrap(~ind) +
+  theme_bw() +
+  theme(panel.grid = element_blank(), legend.position = "none") +
+  labs(x = "UMAP 1", y = "UMAP 2")
+```
+
+```{r}
+# Add the Cell Type 
+cluster_to_celltype <- c(
+  "0"  = "L2",     #C8orf4, ANKRD30A, EFHD1
+  "1"  = "Basal",  #ACTA2, IL24, TAGLN
+  "2"  = "Basal",  
+  "3"  = "Basal",  #APOD, KLK7, KRT6A 
+  "4"  = "L1",  
+  "5"  = "L1",     #LTF high      
+  "6"  = "L2",     #AGR2
+  "7"  = "L1",     
+  "8"  = "X"       #CXCL3, CXCL8 
+)
+
+celltype_vector <- cluster_to_celltype[as.character(combined_obj$seurat_clusters)]
+names(celltype_vector) <- colnames(combined_obj)
+combined_obj$celltype <- celltype_vector
+
+
+# Obtain Data
+plot_data <- FetchData(combined_obj, vars = c("umap_1", "umap_2", "orig.ident", "celltype"))
+colnames(plot_data) <- c("x", "y", "ind", "type")
+
+# Calculate the border line 
+res_maestro <- concaveman(as.matrix(plot_data[, c("x", "y")]), concavity = 2)
+hulls_maestro <- data.frame(x = res_maestro[,1], y = res_maestro[,2])
+
+# Plot them
+ggplot(plot_data, aes(x = x, y = y)) +
+  geom_point(aes(color = tipo), size = 0.3, alpha = 0.4) +
+  
+  geom_polygon(data = hulls_maestro, aes(x = x, y = y), 
+               fill = NA, color = "black", linewidth = 0.8, linetype = "solid",
+               inherit.aes = FALSE) +
+  
+  facet_wrap(~individuo) +
+  theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14),
+    legend.text = element_text(size = 11, face = "plain"),
+    legend.title = element_text(size = 12, face = "plain")
+  ) +
+  guides(color = guide_legend(override.aes = list(alpha = 1, size = 3))) +
+  labs(
+    title = "Spatial distribution of cell types by individual",
+    x = "UMAP 1", 
+    y = "UMAP 2",
+    color = "Cell Type"
+  ) 
+```
+
+## 7. Find All Markers
+```{r}
+combined_obj <- PrepSCTFindMarkers(combined_obj)
+all_markers <- FindAllMarkers(
+  object          = combined_obj,
+  assay           = "SCT",
+  layer           = "data",
+  only.pos        = TRUE,
+  min.pct         = 0.25,
+  logfc.threshold = 0.25
+)
+```
+
+```{r}
+all_markers <- all_markers %>% arrange(cluster, desc(avg_log2FC))
+
+top10 <- all_markers %>% group_by(cluster) %>% top_n(n = 10, wt = avg_log2FC)
+print(top10, n = 120)
+```
+
+## Save File
+```{r}
+metadata <- combined_obj@meta.data
+write.csv(as.data.frame(metadata), 'allInd_cells.csv')
+write.table(metadata, 'metadata.csv')
+```
+
+```{r}
+VlnPlot(combined_obj,
+        features = c("LTF", "ACTA2", "AGR2", "CD74", 
+                     "KRT17", "S100A2", "KRT14", "KRT5"),
+        group.by = "seurat_clusters",
+        ncol = 4)
+
+FeaturePlot(combined_obj, features = c("LTF", "SAA2", "KRT23","ELF5", "KRT14", "KRT5"))
+
+# Verificar rápido
+VlnPlot(combined_obj,
+        features = c("LTF", "KRT14", "KRT5", "ELF5"),
+        group.by = "seurat_clusters",
+        ncol = 2)
+```
+
+
+## 12. Identification of Cell Type
+```{r}
+cluster_to_celltype <- c(
+  "0"  = "L2",     #C8orf4, ANKRD30A, EFHD1
+  "1"  = "Basal",  #ACTA2, IL24, TAGLN
+  "2"  = "Basal",  
+  "3"  = "Basal",  #APOD, KLK7, KRT6A 
+  "4"  = "L1",  
+  "5"  = "L1",     #LTF high      
+  "6"  = "L2",     #AGR2
+  "7"  = "L1",     
+  "8"  = "X"       #CXCL3, CXCL8 
+)
+
+# Map clusters to cell types
+celltype_vector <- cluster_to_celltype[as.character(combined_obj$seurat_clusters)]
+
+# Give names to the vector, so Seurat knows which cell gets which label
+names(celltype_vector) <- colnames(combined_obj)
+
+# Assign to Seurat metadata
+combined_obj$celltype <- celltype_vector
+
+# Plot
+DimPlot(combined_obj, reduction = "umap", group.by = "celltype")
+
+#ggsave("Results/tSNE_celltype.png", plot = DimPlot(combined_I, reduction = "tsne", group.by = "celltype", split.by = "orig.ident", label = TRUE), width = 12, height = 5, dpi = 300)
+```
+
+
+
+```{r}
+predcelltypes = read.table('metadata_predicted_celltype_XGBoost.csv', sep=',', header=TRUE, row.names=1)
+head(predcelltypes)
+combined_obj <- AddMetaData(combined_obj, metadata = predcelltypes)
+head(combined_obj@meta.data)
+
+
+combined_obj_clean <- subset(combined_obj, subset = y_pred != ".")
+
+library(scales)
+Predicted <- DimPlot(combined_obj_clean, label = TRUE, group.by="y_pred", cols = alpha(c("#F8766D",  "#7CAE00", "#00BFC4"), 1)) + 
+  ggtitle("Classifier")
+Predicted 
+```
+
+
