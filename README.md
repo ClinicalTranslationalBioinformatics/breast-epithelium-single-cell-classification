@@ -1,5 +1,7 @@
 # Interactome-based versus Transcriptomic Representations for Single-cell Classification of Breast Epithelium
 
+**Status:** Code upload in progress.
+
 ## Overview
 
 This project presents a computational pipeline for the classification of human breast epithelial cells using single-cell RNA sequencing (scRNA-seq) data and protein–protein interaction (PPI) information.
