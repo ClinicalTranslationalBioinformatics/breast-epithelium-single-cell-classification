@@ -1,7 +1,6 @@
 ---
-title: "Reproduce the scRNA-seq of individual 4 using SCTransform"
-subtitle: "Profiling human breast epithelial cells using single
-cell RNA sequencing identifies cell diversity. (Nguyen et al. 2018)"
+title: "Stage 1 — Single-Donor scRNA-seq Analysis"
+subtitle: "Reproduction of Nguyen et al. (2018)"
 output:
   html_document:
     df_print: paged
@@ -29,8 +28,6 @@ library(ggplot2)
 library(patchwork)
 library(ggtext)
 library(pheatmap)
-
-setwd('/Users/npadilla/Desktop/scRNAseq_2026/Code/1_Reproduce_scRNA-seq')
 ```
 
 ## 2. Load Dataset
@@ -93,15 +90,18 @@ top10
 
 #### 5.1.1. Plot the Variable Features found
 ```{r}
-# plot variable features with and without labels
+# Plot variable features with and without labels
 plot1 <- VariableFeaturePlot(I4)
 plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
 plot1 + plot2
 
-ggsave("Results/VariableFeatures_SCT_plot.png", plot = plot2, width = 6, height = 5, dpi = 300)
+# Create output directory if it does not exist
+dir.create("Results", showWarnings = FALSE, recursive = TRUE)
+
+ggsave("Results/VariableFeatures_plot.png", plot = plot2, width = 6, height = 5, dpi = 300)
 ```
 
-## 6. Perform Dimentional reduction (PCA)
+## 6. Perform Dimensionality Reduction (PCA)
 
 ```{r}
 I4 <- RunPCA(I4, features = VariableFeatures(I4))
@@ -113,10 +113,10 @@ print(I4[["pca"]], dims = 1:10, nfeatures = 5)
 #### 6.1. PCA Visualization
 ```{r}
 VizDimLoadings(I4, dims = 1:2, reduction = "pca")
-ggsave("Results/VizDimLoad_SCT_plot.png", plot = VizDimLoadings(I4, dims = 1:2, reduction = "pca"), width = 8, height = 5, dpi = 300)
+ggsave("Results/VizDimLoad_plot.png", plot = VizDimLoadings(I4, dims = 1:2, reduction = "pca"), width = 8, height = 5, dpi = 300)
 
 DimPlot(I4, reduction = "pca")
-ggsave("Results/PCA_SCT_plot.png", plot = DimPlot(I4, reduction = "pca"), width = 6, height = 5, dpi = 300)
+ggsave("Results/PCA_plot.png", plot = DimPlot(I4, reduction = "pca"), width = 6, height = 5, dpi = 300)
 
 DimHeatmap(I4, reduction = "pca", dims = 1, cells = 500, balanced = TRUE)
 DimHeatmap(I4, reduction = "pca", dims = 1:15, cells = 500, balanced = TRUE)
@@ -133,7 +133,7 @@ ElbowPlot(I4, reduction = "pca")
 Based on the variance explained, a suitable number of principal components is approximately the first 10 PCs, where the explained variance shows a clear elbow and begins to stabilize.
 
 ## 8. Cluster the cells
-After reading the paper, they used the 10 first principal components as the results we obtained. 
+Following Nguyen et al. (2018), the first 10 principal components were used for clustering.
 ```{r}
 I4 <- FindNeighbors(I4, dims = 1:10)
 I4 <- FindClusters(I4)
@@ -148,16 +148,16 @@ I4 <- RunTSNE(I4, dims = 1:10)
 
 DimPlot(I4, reduction = "tsne", label = TRUE)
 
-ggsave("Results/tSNE_SCT_plot.png", plot = DimPlot(I4, reduction = "tsne", label = TRUE), width = 7, height = 5, dpi = 300)
+ggsave("Results/tSNE_plot.png", plot = DimPlot(I4, reduction = "tsne", label = TRUE), width = 7, height = 5, dpi = 300)
 ```
 
 ## 10. Finding Differentially Expressed Features (cluster biomarkers)
 ```{r}
 # Find all marker genes
-I4.markers <- FindAllMarkers(I4, min.pct = 0.25, thresh.use = 0.25)
+I4.markers <- FindAllMarkers(I4, min.pct = 0.25, logfc.threshold = 0.25)
 
 # Show top 3 marker genes per each cluster
-top10M <- I4.markers %>% group_by(cluster) %>% top_n(n = 10, wt = avg_log2FC)
+top3 <- I4.markers %>% group_by(cluster) %>% top_n(n = 3, wt = avg_log2FC)
 
 DotPlot(I4, features = top3$gene) + 
   theme(axis.text.x = element_text(angle = 45, hjust = 1))
@@ -175,9 +175,9 @@ scaled_data <- GetAssayData(I4, layer = "scale.data")
 write.csv(scaled_data, "scaled_SCT.csv", row.names = TRUE)
 
 # write cells
-write.csv(as.data.frame(I4@meta.data), 'individual4_cells_SCT.csv')
+write.csv(as.data.frame(I4@meta.data), 'individual4_cells.csv')
 
-write.table(I4@meta.data, 'metadata_SCT.csv')
+write.table(I4@meta.data, 'metadata.csv')
 ```
 
 ## 12. Identification of Cell Type
@@ -215,7 +215,7 @@ DimPlot(I4, reduction = "tsne", group.by = "celltype", label = TRUE)
 samepaper2 <- FeaturePlot(I4, features = c("KRT18", "KRT14", "SLPI", "ANKRD30A"))
 samepaper1 <- DimPlot(I4, reduction = "tsne", group.by = "celltype", label = TRUE)
 FinalSamePaper <- samepaper1 | samepaper2
-ggsave("Results/CellTypeClusters_MarkerGenes_SCT.png", , width = 17, height = 9, dpi = 300)
+ggsave("Results/CellTypeClusters_MarkerGenes.png", plot = FinalSamePaper, width = 17, height = 9, dpi = 300)
 ```
 
 The genes marked in the paper are present in the same clusters. 
@@ -230,7 +230,7 @@ head(I4.markers)
 
 # Save the marker table we will use
 write.table(I4.markers, 
-            file = "Marker Genes Tables/markers_full_SCT.txt", 
+            file = "markers_full.txt", 
             sep = "\t", 
             row.names = FALSE, 
             quote = FALSE)
