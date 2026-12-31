@@ -1,0 +1,549 @@
+---
+title: "Reproduce the scRNA-seq of all individuals together using SCTransform"
+subtitle: "Transcriptional changes in the mammary gland during lactation revealed by single cell sequencing of cells from human milk (Twigger et al. 2022)"
+output:
+  html_document:
+    df_print: paged
+    toc: yes
+    toc_depth: 2
+date: "2026-06-25"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This analysis follows the preprocessing pipeline described in Nguyen et al. (2018) applied to external validation data from Twigger et al. (2022).
+
+Raw expression matrices for non-lactating mammary samples (NMC1–NMC7, NMC1B) were obtained from ArrayExpress accessions E-MTAB-9841, E-MTAB-10855 and E-MTAB-10885.
+
+## 1. Setup and Libraries
+```{r}
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+library(ggtext)
+library(harmony)
+library(pheatmap)
+library(concaveman)
+
+setwd('/Users/npadilla/Desktop/scRNAseq_2026/Code/Twigger/')
+```
+
+## 2. Load Dataset
+```{r}
+NMC1_raw <- Read10X("../../Data/NonLacting_BreastT_Twigger/NMC1/")
+
+umi_counts <- colSums(NMC1_raw)
+summary(umi_counts)
+table(umi_counts > 0)   
+table(umi_counts > 100)  
+table(umi_counts > 500)  
+table(umi_counts > 1000) 
+```
+```{r}
+valid_cells <- umi_counts >= 1000
+
+NMC1 <- CreateSeuratObject(
+  counts       = NMC1_raw[, valid_cells],
+  project      = "NMC1",
+  min.cells    = 3,
+  min.features = 200
+)
+cat(Project(NMC1), ":", ncol(NMC1), "cells\n")
+```
+
+### 2.1. Do the Same Step for all Files
+```{r}
+load_NMC <- function(path, project_name) {
+  raw <- Read10X(path)
+  umi_counts <- colSums(raw)
+  valid_cells <- umi_counts >= 1000
+  obj <- CreateSeuratObject(
+    counts       = raw[, valid_cells],
+    project      = project_name,
+    min.cells    = 3,
+    min.features = 200
+  )
+  cat(project_name, ":", ncol(obj), "cells\n")
+  return(obj)
+}
+
+NMC1 <- load_NMC("../../Data/NonLacting_BreastT_Twigger/NMC1/", "NMC1")
+NMC2 <- load_NMC("../../Data/NonLacting_BreastT_Twigger/NMC2/", "NMC2")
+NMC3 <- load_NMC("../../Data/NonLacting_BreastT_Twigger/NMC3/", "NMC3")
+NMC5 <- load_NMC("../../Data/NonLacting_BreastT_Twigger/NMC5/", "NMC5")
+NMC6 <- load_NMC("../../Data/NonLacting_BreastT_Twigger/NMC6/", "NMC6")
+NMC7 <- load_NMC("../../Data/NonLacting_BreastT_Twigger/NMC7/", "NMC7")
+NMC1B <- load_NMC(c("../../Data/NonLacting_BreastT_Twigger/NMC1B_L1/",
+                     "../../Data/NonLacting_BreastT_Twigger/NMC1B_L2/",
+                     "../../Data/NonLacting_BreastT_Twigger/NMC1B_L3/"), "NMC1B")
+```
+```{r}
+NMC6_raw <- Read10X("../../Data/NonLacting_BreastT_Twigger/NMC6/")
+umi_counts_6 <- colSums(NMC6_raw)
+summary(umi_counts_6)
+table(umi_counts_6 >= 1000)
+table(umi_counts_6 >= 500)
+table(umi_counts_6 >= 200)
+```
+
+## 3. Preprocessing
+### 3.1. Add Mitochondrial Percentage Using 1x MAD like Twigger
+```{r}
+filter_by_mad_mt <- function(obj) {
+  obj[["percent.mt"]] <- PercentageFeatureSet(obj, pattern = "^MT-")
+  median_mt <- median(obj$percent.mt)
+  mad_mt    <- mad(obj$percent.mt)
+  threshold <- median_mt + mad_mt
+  cat(Project(obj), "- MT threshold:", round(threshold, 2), "%\n")
+  obj <- subset(obj, percent.mt < threshold)
+  cat(Project(obj), "- Cells after MT filter:", ncol(obj), "\n")
+  return(obj)
+}
+
+NMC1  <- filter_by_mad_mt(NMC1)
+NMC2  <- filter_by_mad_mt(NMC2)
+NMC3  <- filter_by_mad_mt(NMC3)
+NMC5  <- filter_by_mad_mt(NMC5)
+NMC7  <- filter_by_mad_mt(NMC7)
+NMC1B <- filter_by_mad_mt(NMC1B)
+```
+
+## 4. Normalization and Scaling 
+```{r}
+options(future.globals.maxSize = 2000 * 1024^2)
+
+ind <- list(NMC1, NMC2, NMC3, NMC5, NMC7, NMC1B)
+
+ind <- lapply(ind, function(x) {
+    x <- SCTransform(x, vars.to.regress = "percent.mt", verbose = FALSE)
+    return(x)
+})
+
+names(ind) <- c("NMC1", "NMC2", "NMC3", "NMC5", "NMC7", "NMC1B")
+```
+
+### 4.1. Check Assays
+```{r}
+ind[["NMC1"]]@assays$SCT
+ind[["NMC2"]]@assays$SCT
+ind[["NMC3"]]@assays$SCT
+ind[["NMC5"]]@assays$SCT
+ind[["NMC7"]]@assays$SCT
+ind[["NMC1B"]]@assays$SCT
+```
+## 5. See If there is Batch Effect
+```{r}
+combined_T <- merge(ind[["NMC1"]], y = list(ind[["NMC2"]], ind[["NMC3"]], 
+                             ind[["NMC5"]], ind[["NMC7"]], ind[["NMC1B"]]),
+                    add.cell.ids = c("NMC1", "NMC2", "NMC3", "NMC5", "NMC7", "NMC1B"),
+                    project = "Twigger_NMC")
+
+combined_T$orig.ident[combined_T$orig.ident %in% c("1", "2", "3")] <- "NMC1B"
+
+DefaultAssay(combined_T) <- "SCT"
+combined_T <- FindVariableFeatures(combined_T, selection.method = "vst", nfeatures = 2000)
+combined_T <- RunPCA(combined_T, verbose = FALSE)
+ElbowPlot(combined_T, ndims = 50)
+combined_T <- RunUMAP(combined_T, dims = 1:20)
+combined_T <- FindNeighbors(combined_T, dims = 1:20)
+combined_T <- FindClusters(combined_T)
+DimPlot(combined_T, group.by = "orig.ident")
+```
+
+### See Proportions Table 
+```{r}
+prop.table(table(combined_T$seurat_clusters, combined_T$orig.ident), margin = 1)
+```
+
+There is a clear Batch Effect: 
+Cluster 21 → 92% NMC1
+Cluster 23 → 100% NMC2
+Cluster 19 → 99% NMC5+NMC7
+Clusters 3, 8, 10, 14, 17, 18, 20 → dominated by NMC1B (>60%)
+Some clusters are completely dominated by one sample, which does not make sense biologically.
+
+## 3. Integrate the Data (Remove Batch Effects)
+```{r}
+combined_T$orig.ident <- as.factor(combined_T$orig.ident)
+
+combined_T <- RunHarmony(
+  object         = combined_T,
+  group.by.vars  = "orig.ident",
+  reduction.use  = "pca",
+  reduction.save = "harmony",
+  dims.use       = 1:20,
+  theta          = 1.0,
+  max_iter       = 5,
+  project.dim    = FALSE,
+  verbose        = TRUE
+)
+
+# Verify
+dim(Embeddings(combined_T, "harmony")) 
+```
+
+## 5. Cluster the Cells 
+```{r}
+combined_T <- FindNeighbors(combined_T, reduction = "harmony", dims = 1:20)
+combined_T <- FindClusters(combined_T, resolution = 0.5)
+
+# Look at cluster IDs of the first 5 cells
+head(Idents(combined_T), 5)
+```
+
+## 6. Run Non-Linear Dimensional Reduction (tSNE)
+```{r}
+combined_T <- RunUMAP(combined_T, reduction = "harmony", dims = 1:20)
+
+DimPlot(combined_T, reduction = "umap", group.by = "orig.ident")
+DimPlot(combined_T, label = TRUE)
+```
+```{r}
+prop.table(table(combined_T$seurat_clusters, combined_T$orig.ident), margin = 1)
+```
+
+## 7. Find All Markers
+```{r}
+combined_T <- PrepSCTFindMarkers(combined_T)
+all_markers <- FindAllMarkers(
+  object          = combined_T,
+  assay           = "SCT",
+  layer           = "data",
+  only.pos        = TRUE,
+  min.pct         = 0.25,
+  logfc.threshold = 0.25
+)
+```
+
+```{r}
+all_markers <- all_markers %>% arrange(cluster, desc(avg_log2FC))
+
+top10 <- all_markers %>% group_by(cluster) %>% top_n(n = 10, wt = avg_log2FC)
+print(top10, n = 150)
+```
+
+## Save File
+```{r}
+metadata <- combined_T@meta.data
+write.csv(as.data.frame(metadata), 'allInd_cells.csv')
+write.table(metadata, 'metadata.csv')
+```
+
+## 12. Identification of Cell Type
+```{r}
+cluster_to_celltype <- c(
+  "0"  = "L1",     # LTF, ELF5
+  "1"  = "L2",     #AGR2, AGR3, ANKRD30A, TFF1, FOXA1
+  "2"  = "Basal",  #KRT17
+  "3"  = "Basal",  # KRT17, KRT14, ACTA2
+  "4"  = "L1",     #SCGB2A2, SAA2, KLK7
+  "5"  = "Basal",  #MYLK, ACTG2, HAS3    
+  "6"  = "X",      #ADGRL4, ACKR1, VWF, CLDN5 (endothelial)
+  "7"  = "X",      #DCN, LUM, SFRP2 (stromal)
+  "8"  = "X",      #CD3E, CD3D, CD2, CD8A (T-cells)
+  "9"  = "X",      #C1QA, C1QB, C1QC, CD86 (macrophages)
+  "10"  = "L1",     #LALBA, CSN1S1, CSN2, LTF
+  "11"  = "Basal",  #KRT6A, SPRR1B 
+  "12"  = "L2",     # AGR2
+  "13"  = "L1",    # ALDH1A3, ELF5
+  "14"  = "X"      #GNLY, KLRK1, CD8A (NK cells)
+)
+
+# Map clusters to cell types
+celltype_vector <- cluster_to_celltype[as.character(combined_T$seurat_clusters)]
+
+# Give names to the vector, so Seurat knows which cell gets which label
+names(celltype_vector) <- colnames(combined_T)
+
+# Assign to Seurat metadata
+combined_T$celltype <- celltype_vector
+
+# Plot
+DimPlot(combined_T, reduction = "umap", group.by = "celltype")
+
+#ggsave("Results/tSNE_celltype.png", plot = DimPlot(combined_I, reduction = "tsne", group.by = "celltype", split.by = "orig.ident", label = TRUE), width = 12, height = 5, dpi = 300)
+```
+```{r}
+table(combined_T$celltype)
+```
+
+
+```{r}
+VlnPlot(combined_T,
+        features = c("LTF", "AGR2", "KRT17", "ACTA2", 
+                     "KRT14", "KRT5", "SAA2", "ELF5"),
+        group.by = "seurat_clusters", ncol = 4)
+
+table(combined_T$orig.ident[combined_T$seurat_clusters == "10"])
+```
+
+## Identification of Cell Type Twigger
+
+```{r}
+library(readxl)
+
+signatures <- read_excel("../../Data/NonLacting_BreastT_Twigger/Annotation/41467_2021_27895_MOESM4_ESM.xlsx", sheet = 10, skip = 1)
+colnames(signatures) <- c("Cell_Type_Signature", "Gene_ID", "All_overlapping_removed")
+head(signatures)
+table(signatures$Cell_Type_Signature)
+```
+
+```{r}
+# Filter to non-overlapping
+signatures_clean <- signatures[signatures$All_overlapping_removed == TRUE, ]
+
+# Map to your 4 classes
+BA_genes  <- signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "BA"]
+L2_genes  <- signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "HR"]  # HR = L2
+L1_genes  <- c(signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "LP"])  # LP = L1
+X_genes   <- signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "ST"]   # ST = X
+
+# AddModuleScore
+combined_T <- AddModuleScore(combined_T, features = list(BA_genes), name = "Basal_score")
+combined_T <- AddModuleScore(combined_T, features = list(L1_genes), name = "L1_score")
+combined_T <- AddModuleScore(combined_T, features = list(L2_genes), name = "L2_score")
+combined_T <- AddModuleScore(combined_T, features = list(X_genes),  name = "X_score")
+
+# Assign cell type per cluster based on highest score
+cluster_scores <- combined_T@meta.data %>%
+  group_by(seurat_clusters) %>%
+  summarise(
+    Basal = mean(Basal_score1),
+    L1    = mean(L1_score1),
+    L2    = mean(L2_score1),
+    X     = mean(X_score1)
+  )
+
+print(cluster_scores)
+```
+```{r}
+# Ver top genes de LC2
+signatures_all %>% 
+  filter(Cell_Type_Signature == "LC1") %>% 
+  head(20)
+```
+
+```{r}
+# Use ALL genes including overlapping
+signatures_all <- signatures[!is.na(signatures$All_overlapping_removed), ]
+
+BA_genes  <- signatures_all$Gene_ID[signatures_all$Cell_Type_Signature == "BA"]
+L2_genes  <- signatures_all$Gene_ID[signatures_all$Cell_Type_Signature == "HR"]
+L1_genes  <- c(signatures_all$Gene_ID[signatures_all$Cell_Type_Signature == "LP"])
+X_genes   <- signatures_all$Gene_ID[signatures_all$Cell_Type_Signature == "ST"]
+
+combined_T <- AddModuleScore(combined_T, features = list(BA_genes), name = "Basal_score")
+combined_T <- AddModuleScore(combined_T, features = list(L1_genes), name = "L1_score")
+combined_T <- AddModuleScore(combined_T, features = list(L2_genes), name = "L2_score")
+combined_T <- AddModuleScore(combined_T, features = list(X_genes),  name = "X_score")
+
+cluster_scores <- combined_T@meta.data %>%
+  group_by(seurat_clusters) %>%
+  summarise(
+    Basal = mean(Basal_score1),
+    L1    = mean(L1_score1),
+    L2    = mean(L2_score1),
+    X     = mean(X_score1)
+  )
+
+print(cluster_scores)
+```
+
+```{r}
+library(AUCell)
+
+# Map to your 4 classes
+BA_genes  <- signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "BA"]
+L2_genes  <- signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "HR"]  # HR = L2
+L1_genes  <- c(signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "LP"])  # LP = L1
+X_genes   <- signatures_clean$Gene_ID[signatures_clean$Cell_Type_Signature == "ST"]   # ST = X
+
+# Crear lista de gene sets
+gene_sets <- list(
+  Basal = BA_genes,
+  L1    = L1_genes,
+  L2    = L2_genes,
+  X     = X_genes
+)
+
+# Extraer matriz de expresión
+expr_matrix <- GetAssayData(combined_T, assay = "SCT", layer = "data")
+
+# Calcular AUC scores
+cell_rankings <- AUCell_buildRankings(expr_matrix, plotStats = FALSE)
+auc_scores <- AUCell_calcAUC(gene_sets, cell_rankings)
+
+# Extraer scores por cluster
+auc_df <- as.data.frame(t(getAUC(auc_scores)))
+auc_df$cluster <- combined_T$seurat_clusters
+
+cluster_auc <- auc_df %>%
+  group_by(cluster) %>%
+  summarise(
+    Basal = mean(Basal),
+    L1    = mean(L1),
+    L2    = mean(L2),
+    X     = mean(X)
+  ) %>%
+  mutate(predicted = case_when(
+    pmax(Basal, L1, L2, X) == Basal ~ "Basal",
+    pmax(Basal, L1, L2, X) == L1    ~ "L1",
+    pmax(Basal, L1, L2, X) == L2    ~ "L2",
+    pmax(Basal, L1, L2, X) == X     ~ "X"
+  ))
+
+print(cluster_auc)
+```
+
+```{r}
+cluster_to_celltype <- c(
+  "0"  = "L1",     # LTF, ELF5
+  "1"  = "L2",     #AGR2, AGR3, ANKRD30A, TFF1, FOXA1
+  "2"  = "Basal",  #KRT17
+  "3"  = "X",  # X
+  "4"  = "L1",     #SCGB2A2, SAA2, KLK7
+  "5"  = "Basal",  #MYLK, ACTG2, HAS3    
+  "6"  = "X",      #ADGRL4, ACKR1, VWF, CLDN5 (endothelial)
+  "7"  = "X",      #DCN, LUM, SFRP2 (stromal)
+  "8"  = "X",      #CD3E, CD3D, CD2, CD8A (T-cells)
+  "9"  = "X",      #C1QA, C1QB, C1QC, CD86 (macrophages)
+  "10"  = "L1",     #LALBA, CSN1S1, CSN2, LTF
+  "11"  = "Basal",  #KRT6A, SPRR1B 
+  "12"  = "L2",     # AGR2
+  "13"  = "L1",    # ALDH1A3, ELF5
+  "14"  = "L2"      #L2
+)
+
+# Map clusters to cell types
+celltype_vector <- cluster_to_celltype[as.character(combined_T$seurat_clusters)]
+
+# Give names to the vector, so Seurat knows which cell gets which label
+names(celltype_vector) <- colnames(combined_T)
+
+# Assign to Seurat metadata
+combined_T$celltype <- celltype_vector
+
+# Plot
+DimPlot(combined_T, reduction = "umap", group.by = "celltype")
+```
+
+### Plot 3d
+```{r}
+# Calcular UMAP 3D
+combined_T <- RunUMAP(combined_T, reduction = "harmony", dims = 1:20, 
+                       n.components = 3, reduction.name = "umap3d")
+
+# Extraer coordenadas
+umap3d <- Embeddings(combined_T, "umap3d")
+plot_data_3d <- data.frame(
+  x = umap3d[,1],
+  y = umap3d[,2],
+  z = umap3d[,3],
+  celltype = combined_T$celltype,
+  sample = combined_T$orig.ident
+)
+
+# Plot 3D interactivo
+library(plotly)
+
+fig <- plot_ly(plot_data_3d, 
+               x = ~x, y = ~y, z = ~z,
+               color = ~celltype,
+               colors = c("Basal" = "#F8766D", "L1" = "#7CAE00", 
+                          "L2" = "#00BFC4", "X" = "#C77CFF"),
+               type = "scatter3d",
+               mode = "markers",
+               marker = list(size = 2, opacity = 0.5)) %>%
+  layout(title = "UMAP 3D - Cell Types",
+         scene = list(
+           xaxis = list(title = "UMAP 1"),
+           yaxis = list(title = "UMAP 2"),
+           zaxis = list(title = "UMAP 3")
+         ))
+
+fig
+
+library(htmlwidgets)
+saveWidget(fig, "umap3d.html")
+```
+
+```{r}
+# Add the Cell Type 
+cluster_to_celltype <- c(
+  "0"  = "L1",     # LTF, ELF5
+  "1"  = "L2",     #AGR2, AGR3, ANKRD30A, TFF1, FOXA1
+  "2"  = "Basal",  #KRT17
+  "3"  = "X",  # X
+  "4"  = "L1",     #SCGB2A2, SAA2, KLK7
+  "5"  = "Basal",  #MYLK, ACTG2, HAS3    
+  "6"  = "X",      #ADGRL4, ACKR1, VWF, CLDN5 (endothelial)
+  "7"  = "X",      #DCN, LUM, SFRP2 (stromal)
+  "8"  = "X",      #CD3E, CD3D, CD2, CD8A (T-cells)
+  "9"  = "X",      #C1QA, C1QB, C1QC, CD86 (macrophages)
+  "10"  = "L1",     #LALBA, CSN1S1, CSN2, LTF
+  "11"  = "Basal",  #KRT6A, SPRR1B 
+  "12"  = "L2",     # AGR2
+  "13"  = "L1",    # ALDH1A3, ELF5
+  "14"  = "L2"      #L2
+)
+
+celltype_vector <- cluster_to_celltype[as.character(combined_T$seurat_clusters)]
+names(celltype_vector) <- colnames(combined_T)
+combined_T$celltype <- celltype_vector
+
+
+# Obtain Data
+plot_data <- FetchData(combined_T, vars = c("umap_1", "umap_2", "orig.ident", "celltype"))
+colnames(plot_data) <- c("x", "y", "ind", "type")
+
+# Calculate the border line 
+res_maestro <- concaveman(as.matrix(plot_data[, c("x", "y")]), concavity = 2)
+hulls_maestro <- data.frame(x = res_maestro[,1], y = res_maestro[,2])
+
+# Plot them
+ggplot(plot_data, aes(x = x, y = y)) +
+  geom_point(aes(color = type), size = 0.3, alpha = 0.4) +
+  
+  geom_polygon(data = hulls_maestro, aes(x = x, y = y), 
+               fill = NA, color = "black", linewidth = 0.8, linetype = "solid",
+               inherit.aes = FALSE) +
+  
+  facet_wrap(~ind) +
+  theme_bw() +
+  theme(
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 14),
+    legend.text = element_text(size = 11, face = "plain"),
+    legend.title = element_text(size = 12, face = "plain")
+  ) +
+  guides(color = guide_legend(override.aes = list(alpha = 1, size = 3))) +
+  labs(
+    title = "Spatial distribution of cell types by individual",
+    x = "UMAP 1", 
+    y = "UMAP 2",
+    color = "Cell Type"
+  ) 
+```
+
+
+```{r}
+predcelltypes = read.table('metadata_predicted_celltype_XGBoost.csv', sep=',', header=TRUE, row.names=1)
+head(predcelltypes)
+combined_I <- AddMetaData(combined_I, metadata = predcelltypes)
+head(combined_I@meta.data)
+
+DimPlot(combined_I, reduction = "tsne", label = TRUE, group.by="y_pred")
+
+combined_I_clean <- subset(combined_I, subset = y_pred != ".")
+
+library(scales)
+Predicted <- DimPlot(combined_I_clean, reduction = "tsne", group.by="y_pred", cols = alpha(c("#F8766D",  "#7CAE00", "#00BFC4"), 1)) + 
+  ggtitle("Classifier")
+Predicted 
+
+```
+
+
