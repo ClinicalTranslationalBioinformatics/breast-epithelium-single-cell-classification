@@ -187,12 +187,12 @@ cluster_to_celltype <- c(
   "1"  = "L1",      # Luminal 1 (LTF, AQP5 y S100A7)
   "2"  = "Basal",   # Basal Reactive    
   "3"  = "Basal",   # Basal (KRT5, MYLK y COL17A1)  
-  "4"  = "L2",      # Luminal 2 (AR, TBX3 y AGR2)
-  "5"  = "L1",      # Luminal 1 (LTF, AQP5 y S100A7)
+  "4"  = "L1",      # Luminal 1 (LTF, AQP5 y S100A7)
+  "5"  = "L2",      # Luminal 2 (AR, TBX3 y AGR2)
   "6"  = "Basal",   # Basal (KRT14, CAV1 y ADAMTS1) 
   "7"  = "L1",      # L1-Stressed   
-  "8"  = "Basal",   # Basal (ACTA2, CNN1 y TAGLN)    
-  "9"  = "L2",      # Luminal 2
+  "8"  = "L2",      # Luminal 2
+  "9"  = "Basal",   # Basal (ACTA2, CNN1 y TAGLN)    
   "10" = "Stromal", # Stromal
   "11" = "Stromal"  # Stromal
 )
