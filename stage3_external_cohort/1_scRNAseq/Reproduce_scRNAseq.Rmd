@@ -27,8 +27,6 @@ library(ggtext)
 library(harmony)
 library(pheatmap)
 library(concaveman)
-
-setwd('/Users/npadilla/Desktop/scRNAseq_2026/Code/Twigger/')
 ```
 
 ## 2. Load Dataset
@@ -264,7 +262,7 @@ combined_T$celltype <- celltype_vector
 # Plot
 DimPlot(combined_T, reduction = "umap", group.by = "celltype")
 
-#ggsave("Results/tSNE_celltype.png", plot = DimPlot(combined_I, reduction = "tsne", group.by = "celltype", split.by = "orig.ident", label = TRUE), width = 12, height = 5, dpi = 300)
+ggsave("Results/tSNE_celltype.png", plot = DimPlot(combined_I, reduction = "tsne", group.by = "celltype", split.by = "orig.ident", label = TRUE), width = 12, height = 5, dpi = 300)
 ```
 ```{r}
 table(combined_T$celltype)
@@ -281,7 +279,6 @@ table(combined_T$orig.ident[combined_T$seurat_clusters == "10"])
 ```
 
 ## Identification of Cell Type Twigger
-
 ```{r}
 library(readxl)
 
@@ -527,23 +524,3 @@ ggplot(plot_data, aes(x = x, y = y)) +
     color = "Cell Type"
   ) 
 ```
-
-
-```{r}
-predcelltypes = read.table('metadata_predicted_celltype_XGBoost.csv', sep=',', header=TRUE, row.names=1)
-head(predcelltypes)
-combined_I <- AddMetaData(combined_I, metadata = predcelltypes)
-head(combined_I@meta.data)
-
-DimPlot(combined_I, reduction = "tsne", label = TRUE, group.by="y_pred")
-
-combined_I_clean <- subset(combined_I, subset = y_pred != ".")
-
-library(scales)
-Predicted <- DimPlot(combined_I_clean, reduction = "tsne", group.by="y_pred", cols = alpha(c("#F8766D",  "#7CAE00", "#00BFC4"), 1)) + 
-  ggtitle("Classifier")
-Predicted 
-
-```
-
-
